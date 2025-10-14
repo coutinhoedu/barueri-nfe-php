@@ -8,4 +8,5 @@ class Servico
     public string $discriminacao;
     public float $valorServico;
     public float $valorAliquota; // Ex: 2.5 para 2,5%
+    public int $quantidade = 1;
 }

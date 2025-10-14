@@ -10,5 +10,12 @@ class NotaFiscal
     public DateTimeInterface $dataEmissao;
     public Tomador $tomador;
     public Servico $servico;
-    // Adicionar outros campos conforme necessidade (ex: retenções, local da prestação, etc.)
+    public ?string $serieRps = null;
+    public ?string $serieNfe = null; // Para regimes especiais
+    public string $localPrestacaoServico = '1'; // 1=No Município / 2=Fora
+    public string $servicoEmViasPublicas = '2'; // 1=Sim / 2=Não
+    public float $valorTotalRetencoes = 0.0;
+    public ?int $numeroFatura = null;
+    public ?float $valorFatura = null;
+    public ?string $formaPagamento = null;
 }
