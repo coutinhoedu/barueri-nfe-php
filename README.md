@@ -5,14 +5,14 @@
 
 Esta biblioteca oferece uma interface moderna e orientada a objetos em PHP para a comunicação com o sistema de Nota Fiscal de Serviços Eletrônica (NF-e) da **Prefeitura de Barueri, SP**.
 
-[cite_start]A integração é realizada através da geração e envio de arquivos de Recibo Provisório de Serviços (RPS) em lote, seguindo estritamente o novo layout posicional **PMB004 (Versão 4.0)**, preparado para a Reforma Tributária com suporte a IBS e CBS[cite: 67, 175].
+A integração é realizada através da geração e envio de arquivos de Recibo Provisório de Serviços (RPS) em lote, seguindo estritamente o novo layout posicional **PMB004 (Versão 4.0)**, preparado para a Reforma Tributária com suporte a IBS e CBS.
 
 ## ✨ Funcionalidades
 
 -   **Compatibilidade V4.0 (PMB004)**: Totalmente aderente às novas regras vigentes a partir de 2026.
 -   **Suporte a IBS e CBS**: Novos campos para o sistema tributário dual (Contribuição e Imposto sobre Bens e Serviços).
--   **Integração ADN**: Geração automática dos registros tipo 4 (obrigatório) e 5 (condicional) exigidos pelo Ambiente de Dados Nacional[cite: 308, 382].
--   **Retenções Flexíveis**: Suporte completo ao Registro Tipo 3, incluindo PIS, COFINS, CSLL, IRRF, INSS e VN (Valor Não incluso na base de cálculo)[cite: 300, 304].
+-   **Integração ADN**: Geração automática dos registros tipo 4 (obrigatório) e 5 (condicional) exigidos pelo Ambiente de Dados Nacional.
+-   **Retenções Flexíveis**: Suporte completo ao Registro Tipo 3, incluindo PIS, COFINS, CSLL, IRRF, INSS e VN (Valor Não incluso na base de cálculo).
 -   **Emissão de NF-e**: Converta um ou mais RPS em notas fiscais, tanto individualmente quanto em lote.
 -   **Cancelamento de NF-e**: Estrutura atualizada para cancelamento conforme novas regras.
 -   **Arquitetura Sólida**: Desenhada com base nos princípios SOLID, utilizando DTOs, Builders e Facades.
@@ -64,7 +64,7 @@ Crie os objetos que representam o tomador, o serviço e a nota fiscal (RPS). O c
 
 ```php
 // 2.1. Dados do Tomador
-// Atenção: Na V4, o CEP deve ser numérico (8 dígitos) [cite: 19]
+// Atenção: Na V4, o CEP deve ser numérico (8 dígitos)
 $tomador = new Tomador();
 $tomador->cpfCnpj = '99999999000191';
 $tomador->razaoSocial = 'EMPRESA CLIENTE LTDA';
@@ -75,14 +75,14 @@ $tomador->cidadeCodigoIbge = '3505708'; // Barueri
 $tomador->cep = '06401000'; // Apenas números
 $tomador->email = 'financeiro@cliente.com';
 
-// 2.2. Dados do ADN (Obrigatório na V4 para IBS/CBS) [cite: 308]
+// 2.2. Dados do ADN (Obrigatório na V4 para IBS/CBS)
 $adn = new Adn();
-$adn->codigoNBS = '123456789'; // Código NBS do serviço [cite: 33]
+$adn->codigoNBS = '123456789'; // Código NBS do serviço
 $adn->classificacaoTributariaIbsCbs = '101010'; // Consultar tabela SPED 
 $adn->situacaoTributariaIbsCbs = '001';         // Consultar tabela SPED 
 $adn->enquadramentoSimples = 1; // 1-Não, 2-MEI, 3-ME/EPP
 
-// 2.3. Retenções Federais (Registro Tipo 3) [cite: 304]
+// 2.3. Retenções Federais (Registro Tipo 3)
 $retencoes = [];
 $retencoes[] = new Retencao('02', 10.50); // 02-PIS
 $retencoes[] = new Retencao('03', 45.00); // 03-COFINS

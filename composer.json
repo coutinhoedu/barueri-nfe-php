@@ -1,5 +1,5 @@
 {
-    "name": "educcos/barueri-nfe-php",
+    "name": "coutinhoedu/barueri-nfe-php",
     "description": "Biblioteca para integração com o sistema de NF-e de Barueri via envio de RPS em lote.",
     "type": "library",
     "license": "MIT",
