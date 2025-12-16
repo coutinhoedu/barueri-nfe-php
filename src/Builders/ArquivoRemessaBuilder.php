@@ -3,32 +3,29 @@
 namespace BarueriNfe\Builders;
 
 use BarueriNfe\Builders\Registros\DetalheRps;
+use BarueriNfe\Builders\Registros\DetalheRetencao; // Novo
+use BarueriNfe\Builders\Registros\DetalheAdn;      // Novo
+use BarueriNfe\Builders\Registros\DetalheComplementarAdn; // Novo
 use BarueriNfe\Builders\Registros\Footer;
 use BarueriNfe\Builders\Registros\Header;
 use BarueriNfe\DTO\NotaFiscal;
 use BarueriNfe\Enums\SituacaoRps;
-use DateTime;
 
 /**
  * Orquestra a criação do arquivo de remessa (.txt) completo.
- * Esta classe é responsável por montar o Header, os registros de Detalhe (operações)
- * e o Footer, garantindo a integridade e a ordem correta do arquivo de lote.
+ * Adaptado para o Layout V4.0 (PMB004) com suporte a IBS/CBS e ADN.
  */
 class ArquivoRemessaBuilder
 {
     private string $inscricaoMunicipal;
     private array $operacoes = [];
-    private ?string $tipoOperacao = null; // Controla se o lote é de 'emissao' ou 'cancelamento'
+    private ?string $tipoOperacao = null;
 
     public function __construct(string $inscricaoMunicipal)
     {
         $this->inscricaoMunicipal = $inscricaoMunicipal;
     }
 
-    /**
-     * Define e valida o tipo de operação do lote para garantir que emissões e
-     * cancelamentos não sejam misturados.
-     */
     private function setTipoOperacao(string $tipo): void
     {
         if ($this->tipoOperacao === null) {
@@ -38,9 +35,6 @@ class ArquivoRemessaBuilder
         }
     }
 
-    /**
-     * Adiciona uma operação de emissão de nota (RPS) ao lote.
-     */
     public function addNota(NotaFiscal $nota): self
     {
         $this->setTipoOperacao('emissao');
@@ -52,9 +46,6 @@ class ArquivoRemessaBuilder
         return $this;
     }
 
-    /**
-     * Adiciona uma operação de cancelamento de nota ao lote.
-     */
     public function addCancelamento(NotaFiscal $notaOriginal, array $dadosCancelamento): self
     {
         $this->setTipoOperacao('cancelamento');
@@ -67,42 +58,79 @@ class ArquivoRemessaBuilder
         return $this;
     }
 
-    /**
-     * Constrói a string final do arquivo de lote com todos os registros.
-     *
-     * @return string O conteúdo completo do arquivo .txt.
-     */
     public function build(): string
     {
         if (empty($this->operacoes)) {
             throw new \Exception('Nenhuma operação foi adicionada ao lote para construção.');
         }
 
-        // Geração de um identificador de remessa único, conforme sugestão do manual. [cite: 445]
+        // Identificador sugerido no manual (YYYYMMDD + sequencial)
         $identificacaoRemessa = date('Ymd') . str_pad(rand(1, 999), 3, '0', STR_PAD_LEFT);
 
-        $totalLinhas = 2;
+        // Contadores para o Rodapé (Tipo 9)
+        $totalLinhas = 2; // Inicia em 2 (Header + Footer) 
         $valorTotalServicos = 0.0;
-        
-        // 1. Cria o Cabeçalho (Registro Tipo 1) com os novos parâmetros
+        $valorTotalRetencoes = 0.0; // Soma dos valores do Registro Tipo 3 
+
+        // 1. Cria o Cabeçalho (Registro Tipo 1)
+        // Certifique-se que seu Header.php agora usa "PMB004" na versão
         $header = new Header($this->inscricaoMunicipal, $identificacaoRemessa);
         $fileContent = $header->toString();
 
-        // 2. Itera sobre as operações para criar os Detalhes (Registro Tipo 2)
+        // Loop principal de geração dos registros
         foreach ($this->operacoes as $op) {
+            /** @var NotaFiscal $nota */
+            $nota = $op['nota'];
+            $situacao = $op['situacao'];
+
+            // --- A. Registro Tipo 2 (Detalhe RPS) ---
             $detalhe = new DetalheRps(
-                $op['nota'],
-                $op['situacao'],
+                $nota,
+                $situacao,
                 $op['dadosCancelamento'] ?? []
             );
-
             $fileContent .= $detalhe->toString();
-            $valorTotalServicos += $op['nota']->servico->valorServico;
             $totalLinhas++;
+
+            // Se for CANCELAMENTO, geralmente paramos aqui (apenas Tipo 2 é enviado).
+            // Os registros 3, 4 e 5 referem-se a valores e dados de apuração de notas válidas.
+            if ($situacao !== SituacaoRps::ENVIADO) {
+                continue;
+            }
+
+            $valorTotalServicos += $nota->servico->valorServico;
+
+            // --- B. Registro Tipo 3 (Retenções e Outros Valores) --- [cite: 128]
+            // Só gera se houver itens no array de retenções
+            if (!empty($nota->servico->retencoes)) {
+                foreach ($nota->servico->retencoes as $retencao) {
+                    $fileContent .= (new DetalheRetencao($retencao))->build();
+                    $totalLinhas++;
+                    
+                    // Acumula para o Rodapé (apenas valores monetários, ignorar se for informativo VN se necessário)
+                    $valorTotalRetencoes += $retencao->valor; 
+                }
+            }
+
+            // --- C. Registro Tipo 4 (ADN - IBS/CBS) --- [cite: 135, 140]
+            // Obrigatório a cada nota emitida pelo município para o ADN
+            if ($nota->servico->adn) {
+                $fileContent .= (new DetalheAdn($nota->servico->adn))->build();
+                $totalLinhas++;
+
+                // --- D. Registro Tipo 5 (Complementar ADN) --- [cite: 189, 192]
+                // Condicional: Caso algum campo do Registro 4 exija (ex: Crédito Presumido, Locação, etc)
+                // Aqui verificamos se há código de crédito presumido definido
+                if ($nota->servico->adn->codigoCreditoPresumido) {
+                    $fileContent .= (new DetalheComplementarAdn($nota->servico->adn))->build();
+                    $totalLinhas++;
+                }
+            }
         }
 
-        // 3. Cria o Rodapé (Registro Tipo 9) com os totais calculados
-        $footer = new Footer($totalLinhas, $valorTotalServicos, 0.0); // Assumindo 0 para total de retenções por enquanto
+        // 3. Cria o Rodapé (Registro Tipo 9)
+        // Agora passando também o total acumulado do Registro 3 
+        $footer = new Footer($totalLinhas, $valorTotalServicos, $valorTotalRetencoes);
         $fileContent .= $footer->toString();
 
         return $fileContent;

@@ -35,7 +35,8 @@ class Header extends AbstratoRegistro
         $line .= Formatter::texto($this->inscricaoContribuinte, 7);
 
         // Posição 009-014: Versão do Lay-Out, conteúdo fixo 'PMB002' [cite: 445]
-        $line .= Formatter::texto('PMB002', 6);
+        // De "PMB002" para:
+        $line .= Formatter::texto("PMB004", 6); // Posição 9 a 14
 
         // Posição 015-025: Identificação da Remessa do Contribuinte [cite: 445]
         $line .= Formatter::numero($this->identificacaoRemessa, 11);
