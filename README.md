@@ -29,7 +29,7 @@ A integração é realizada através da geração e envio de arquivos de Recibo 
 A instalação recomendada é via [Composer](https://getcomposer.org/):
 
 ```bash
-composer require seu-vendor/barueri-nfe-php
+composer require coutinhoedu/barueri-nfe-php
 ```
 
 ## ▶️ Como Usar (Guia Rápido V4.0)
