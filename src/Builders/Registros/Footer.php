@@ -6,8 +6,8 @@ use BarueriNfe\Utils\Formatter;
 
 /**
  * Constrói o registro de Rodapé (Tipo 9) do arquivo de lote.
- * Esta classe foi atualizada para remover o preenchimento desnecessário,
- * conforme o layout V2.9.
+ * Layout RPS V4.4: 38 posições + fim de linha. O total de linhas inclui os
+ * registros 1, 2, 3, 4, 5 e 9; o total do registro 3 inclui os valores VN.
  */
 class Footer extends AbstratoRegistro
 {
@@ -41,4 +41,4 @@ class Footer extends AbstratoRegistro
 
         return $line;
     }
-}
+}

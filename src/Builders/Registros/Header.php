@@ -6,16 +6,18 @@ use BarueriNfe\Utils\Formatter;
 
 /**
  * Constrói o registro de Cabeçalho (Tipo 1) do arquivo de lote.
- * Esta classe foi atualizada conforme o layout V2.9.
+ * Layout RPS V4.4: 25 posições + fim de linha, versão "PMB004".
  */
 class Header extends AbstratoRegistro
 {
+    public const VERSAO_LAYOUT = 'PMB004';
+
     private string $inscricaoContribuinte;
     private string $identificacaoRemessa;
 
     /**
      * @param string $inscricaoContribuinte A Inscrição do Prestador de Serviço.
-     * @param string $identificacaoRemessa Um identificador único para o arquivo de remessa.
+     * @param string $identificacaoRemessa Identificador único/exclusivo do arquivo (até 11 dígitos, erro 102).
      */
     public function __construct(string $inscricaoContribuinte, string $identificacaoRemessa)
     {
@@ -28,20 +30,19 @@ class Header extends AbstratoRegistro
      */
     public function toString(): string
     {
-        // Posição 001-001: Tipo de Registro, conteúdo fixo '1' [cite: 445]
+        // Posição 001-001: Tipo de Registro, conteúdo fixo '1'
         $line = '1';
 
-        // Posição 002-008: Inscrição do Contribuinte (Prestador) [cite: 445]
+        // Posição 002-008: Inscrição do Contribuinte (Prestador)
         $line .= Formatter::texto($this->inscricaoContribuinte, 7);
 
-        // Posição 009-014: Versão do Lay-Out, conteúdo fixo 'PMB002' [cite: 445]
-        // De "PMB002" para:
-        $line .= Formatter::texto("PMB004", 6); // Posição 9 a 14
+        // Posição 009-014: Versão do Lay-Out, conteúdo fixo 'PMB004'
+        $line .= Formatter::texto(self::VERSAO_LAYOUT, 6);
 
-        // Posição 015-025: Identificação da Remessa do Contribuinte [cite: 445]
-        $line .= Formatter::numero($this->identificacaoRemessa, 11);
+        // Posição 015-025: Identificação da Remessa do Contribuinte
+        $line .= Formatter::digitos($this->identificacaoRemessa, 11, 'Identificação da remessa');
 
-        // Posição 026-026: Fim de Linha [cite: 445]
+        // Posição 026-026: Fim de Linha
         $line .= "\r\n";
 
         return $line;

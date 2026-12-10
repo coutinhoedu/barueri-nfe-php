@@ -3,9 +3,9 @@
 namespace BarueriNfe\Builders;
 
 use BarueriNfe\Builders\Registros\DetalheRps;
-use BarueriNfe\Builders\Registros\DetalheRetencao; // Novo
-use BarueriNfe\Builders\Registros\DetalheAdn;      // Novo
-use BarueriNfe\Builders\Registros\DetalheComplementarAdn; // Novo
+use BarueriNfe\Builders\Registros\DetalheRetencao;
+use BarueriNfe\Builders\Registros\DetalheAdn;
+use BarueriNfe\Builders\Registros\DetalheComplementarAdn;
 use BarueriNfe\Builders\Registros\Footer;
 use BarueriNfe\Builders\Registros\Header;
 use BarueriNfe\DTO\NotaFiscal;
@@ -13,17 +13,52 @@ use BarueriNfe\Enums\SituacaoRps;
 
 /**
  * Orquestra a criação do arquivo de remessa (.txt) completo.
- * Adaptado para o Layout V4.0 (PMB004) com suporte a IBS/CBS e ADN.
+ * Layout RPS V4.4 (PMB004) com suporte a IBS/CBS e ADN.
+ *
+ * Para cada RPS os registros saem na sequência 2, 3 (zero ou mais), 4 e 5 (quando exigido),
+ * entre o cabeçalho (1) e o rodapé (9). O Registro 4 acompanha todo Registro 2,
+ * inclusive os cancelamentos (erro 601).
  */
 class ArquivoRemessaBuilder
 {
+    /** Máximo de RPS por arquivo (erro 700). */
+    public const MAXIMO_RPS = 1000;
+
+    /**
+     * A partir desta data, ME/EPP optantes pelo Simples Nacional emitem a NFS-e somente pelo
+     * Emissor Nacional (Resolução CGSN nº 191/2026, erro 267).
+     */
+    public const INICIO_EMISSOR_NACIONAL_ME_EPP = '2026-11-01';
+
+    /** Tamanho de cada registro, sem o fim de linha (erro 900). */
+    public const TAMANHO_REGISTRO = [
+        '1' => 25,
+        '2' => 1970,
+        '3' => 18,
+        '4' => 531,
+        '5' => 697,
+        '9' => 38,
+    ];
+
     private string $inscricaoMunicipal;
     private array $operacoes = [];
     private ?string $tipoOperacao = null;
+    private ?string $identificacaoRemessa = null;
 
     public function __construct(string $inscricaoMunicipal)
     {
         $this->inscricaoMunicipal = $inscricaoMunicipal;
+    }
+
+    /**
+     * Define a identificação da remessa (até 11 dígitos). Deve ser única: um número já
+     * enviado jamais poderá ser enviado novamente (erro 102). Se não for informada, é gerada
+     * no formato sugerido pelo manual: AAAAMMDD + 3 dígitos aleatórios.
+     */
+    public function setIdentificacaoRemessa(string $identificacao): self
+    {
+        $this->identificacaoRemessa = $identificacao;
+        return $this;
     }
 
     private function setTipoOperacao(string $tipo): void
@@ -46,6 +81,25 @@ class ArquivoRemessaBuilder
         return $this;
     }
 
+    /**
+     * Reenvia um RPS para correção de informação após rejeite pelo ADN (situação 'R').
+     */
+    public function addReenvio(NotaFiscal $nota): self
+    {
+        $this->setTipoOperacao('emissao');
+        $this->operacoes[] = [
+            'tipo' => 'emissao',
+            'nota' => $nota,
+            'situacao' => SituacaoRps::REENVIO
+        ];
+        return $this;
+    }
+
+    /**
+     * @param NotaFiscal $notaOriginal Dados da nota (para o motivo 03, os do RPS substituto).
+     * @param array $dadosCancelamento ['motivoCodigo', 'nfeNumero', 'nfeSerie', 'nfeData', 'descricao',
+     *                                 'justificativa' (motivo 03: 1, 2, 3, 4, 5 ou 9)]
+     */
     public function addCancelamento(NotaFiscal $notaOriginal, array $dadosCancelamento): self
     {
         $this->setTipoOperacao('cancelamento');
@@ -63,76 +117,123 @@ class ArquivoRemessaBuilder
         if (empty($this->operacoes)) {
             throw new \Exception('Nenhuma operação foi adicionada ao lote para construção.');
         }
+        if (count($this->operacoes) > self::MAXIMO_RPS) {
+            throw new \Exception('O arquivo aceita no máximo ' . self::MAXIMO_RPS . ' RPS (erro 700). Divida o lote.');
+        }
 
         // Identificador sugerido no manual (YYYYMMDD + sequencial)
-        $identificacaoRemessa = date('Ymd') . str_pad(rand(1, 999), 3, '0', STR_PAD_LEFT);
+        $identificacaoRemessa = $this->identificacaoRemessa
+            ?? date('Ymd') . str_pad((string) random_int(1, 999), 3, '0', STR_PAD_LEFT);
 
-        // Contadores para o Rodapé (Tipo 9)
-        $totalLinhas = 2; // Inicia em 2 (Header + Footer) 
+        // Acumuladores para o Rodapé (Tipo 9)
         $valorTotalServicos = 0.0;
-        $valorTotalRetencoes = 0.0; // Soma dos valores do Registro Tipo 3 
+        $valorTotalRegistro3 = 0.0; // Retenções e valores 'VN' do Registro 3
 
         // 1. Cria o Cabeçalho (Registro Tipo 1)
-        // Certifique-se que seu Header.php agora usa "PMB004" na versão
-        $header = new Header($this->inscricaoMunicipal, $identificacaoRemessa);
-        $fileContent = $header->toString();
+        $linhas = [(new Header($this->inscricaoMunicipal, $identificacaoRemessa))->toString()];
 
         // Loop principal de geração dos registros
         foreach ($this->operacoes as $op) {
             /** @var NotaFiscal $nota */
             $nota = $op['nota'];
             $situacao = $op['situacao'];
+            $dadosCancelamento = $op['dadosCancelamento'] ?? [];
+            $adn = $nota->servico->adn;
+
+            if ($adn === null) {
+                throw new \InvalidArgumentException(
+                    "RPS {$nota->numeroRps}: os dados do ADN (\$nota->servico->adn) são obrigatórios, pois cada Registro 2 exige um Registro 4 (erro 601)."
+                );
+            }
+            $this->validarRetencoes($nota);
+            $this->validarEnquadramento($nota, $situacao);
 
             // --- A. Registro Tipo 2 (Detalhe RPS) ---
-            $detalhe = new DetalheRps(
-                $nota,
-                $situacao,
-                $op['dadosCancelamento'] ?? []
-            );
-            $fileContent .= $detalhe->toString();
-            $totalLinhas++;
+            $linhas[] = (new DetalheRps($nota, $situacao, $dadosCancelamento))->toString();
+            $valorTotalServicos += $nota->valorTotalServico();
 
-            // Se for CANCELAMENTO, geralmente paramos aqui (apenas Tipo 2 é enviado).
-            // Os registros 3, 4 e 5 referem-se a valores e dados de apuração de notas válidas.
-            if ($situacao !== SituacaoRps::ENVIADO) {
-                continue;
+            // --- B. Registro Tipo 3 (Retenções e Outros Valores) ---
+            foreach ($nota->servico->retencoes as $retencao) {
+                $linhas[] = (new DetalheRetencao($retencao))->toString();
+                $valorTotalRegistro3 += $retencao->valor;
             }
 
-            $valorTotalServicos += $nota->servico->valorServico;
+            // --- C. Registro Tipo 4 (ADN - IBS/CBS) ---
+            $justificativa = isset($dadosCancelamento['justificativa']) ? (int) $dadosCancelamento['justificativa'] : null;
+            $linhas[] = (new DetalheAdn($adn, $nota, $justificativa))->toString();
 
-            // --- B. Registro Tipo 3 (Retenções e Outros Valores) --- [cite: 128]
-            // Só gera se houver itens no array de retenções
-            if (!empty($nota->servico->retencoes)) {
-                foreach ($nota->servico->retencoes as $retencao) {
-                    $fileContent .= (new DetalheRetencao($retencao))->build();
-                    $totalLinhas++;
-                    
-                    // Acumula para o Rodapé (apenas valores monetários, ignorar se for informativo VN se necessário)
-                    $valorTotalRetencoes += $retencao->valor; 
-                }
-            }
-
-            // --- C. Registro Tipo 4 (ADN - IBS/CBS) --- [cite: 135, 140]
-            // Obrigatório a cada nota emitida pelo município para o ADN
-            if ($nota->servico->adn) {
-                $fileContent .= (new DetalheAdn($nota->servico->adn))->build();
-                $totalLinhas++;
-
-                // --- D. Registro Tipo 5 (Complementar ADN) --- [cite: 189, 192]
-                // Condicional: Caso algum campo do Registro 4 exija (ex: Crédito Presumido, Locação, etc)
-                // Aqui verificamos se há código de crédito presumido definido
-                if ($nota->servico->adn->codigoCreditoPresumido) {
-                    $fileContent .= (new DetalheComplementarAdn($nota->servico->adn))->build();
-                    $totalLinhas++;
-                }
+            // --- D. Registro Tipo 5 (Complementar ADN) ---
+            // Condicional: quando algum campo do Registro 4 exige (crédito presumido, destinatário, locação etc.)
+            if ($adn->exigeRegistro5()) {
+                $linhas[] = (new DetalheComplementarAdn($adn))->toString();
             }
         }
 
-        // 3. Cria o Rodapé (Registro Tipo 9)
-        // Agora passando também o total acumulado do Registro 3 
-        $footer = new Footer($totalLinhas, $valorTotalServicos, $valorTotalRetencoes);
-        $fileContent .= $footer->toString();
+        // 3. Cria o Rodapé (Registro Tipo 9): o total de linhas inclui os tipos 1, 2, 3, 4, 5 e 9
+        $linhas[] = (new Footer(count($linhas) + 1, $valorTotalServicos, $valorTotalRegistro3))->toString();
 
-        return $fileContent;
+        $this->validarTamanhos($linhas);
+
+        return implode('', $linhas);
+    }
+
+    /**
+     * Regras do Registro 3: um código por RPS (erro 304), valores diferentes de zero (erro 302)
+     * e total de retenções do Registro 2 igual à soma do Registro 3 (erro 232).
+     */
+    private function validarRetencoes(NotaFiscal $nota): void
+    {
+        $codigos = [];
+        foreach ($nota->servico->retencoes as $retencao) {
+            if (isset($codigos[$retencao->codigo])) {
+                throw new \InvalidArgumentException("RPS {$nota->numeroRps}: o código '{$retencao->codigo}' foi informado mais de uma vez no Registro 3 (erro 304).");
+            }
+            $codigos[$retencao->codigo] = true;
+
+            if (abs($retencao->valor) < 0.005 || ($retencao->codigo !== 'VN' && $retencao->valor < 0)) {
+                throw new \InvalidArgumentException("RPS {$nota->numeroRps}: o valor do código '{$retencao->codigo}' deve ser diferente de zero (retenções: maior que zero) (erro 302).");
+            }
+        }
+
+        if (!empty($nota->servico->retencoes) && abs($nota->valorTotalRetencoes) >= 0.005
+            && abs($nota->valorTotalRetencoes - $nota->totalRetencoes()) >= 0.005) {
+            throw new \InvalidArgumentException(
+                "RPS {$nota->numeroRps}: valorTotalRetencoes ({$nota->valorTotalRetencoes}) difere da soma das retenções ({$nota->totalRetencoes()}) (erro 232). Deixe o campo zerado para cálculo automático."
+            );
+        }
+    }
+
+    /**
+     * ME/EPP do Simples Nacional (enquadramento 3) não podem mais converter RPS em Barueri (erro 267).
+     */
+    private function validarEnquadramento(NotaFiscal $nota, string $situacao): void
+    {
+        if ($nota->servico->adn->enquadramentoSimples !== 3) {
+            return;
+        }
+
+        // No cancelamento a data do RPS gravada no Registro 2 é a data do envio.
+        $dataRps = $situacao === SituacaoRps::CANCELADO ? new \DateTimeImmutable() : $nota->dataEmissao;
+        if ($dataRps->format('Y-m-d') >= self::INICIO_EMISSOR_NACIONAL_ME_EPP) {
+            throw new \InvalidArgumentException(
+                "RPS {$nota->numeroRps}: desde 01/11/2026, ME/EPP optantes pelo Simples Nacional (enquadramento 3) devem emitir a NFS-e pelo Emissor Nacional (Resolução CGSN nº 191/2026, erro 267)."
+            );
+        }
+    }
+
+    /**
+     * Garante que cada linha tem exatamente o tamanho do layout antes do envio (erro 900).
+     */
+    private function validarTamanhos(array $linhas): void
+    {
+        foreach ($linhas as $indice => $linha) {
+            $tipo = $linha[0];
+            $tamanho = strlen($linha) - 2; // Desconsidera CR+LF
+
+            if (!isset(self::TAMANHO_REGISTRO[$tipo]) || substr($linha, -2) !== "\r\n" || $tamanho !== self::TAMANHO_REGISTRO[$tipo]) {
+                $esperado = self::TAMANHO_REGISTRO[$tipo] ?? '?';
+                throw new \LogicException('Registro tipo ' . $tipo . ' na linha ' . ($indice + 1) . " com {$tamanho} posições; esperado {$esperado} (erro 900).");
+            }
+        }
     }
 }

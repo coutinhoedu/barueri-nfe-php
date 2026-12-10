@@ -4,7 +4,10 @@ namespace BarueriNfe;
 
 use BarueriNfe\Builders\ArquivoRemessaBuilder;
 use BarueriNfe\DTO\NotaFiscal;
+use BarueriNfe\DTO\ResultadoConversao;
+use BarueriNfe\DTO\StatusLote;
 use BarueriNfe\Interfaces\ClientInterface;
+use BarueriNfe\Retorno\LeitorArquivoErro;
 
 class BarueriNfeClient
 {
@@ -27,24 +30,60 @@ class BarueriNfeClient
 
     /**
      * Envia um lote de RPS para emissão de NF-e.
+     *
+     * @param NotaFiscal[] $notas
+     * @param string|null $identificacaoRemessa Identificação única do arquivo (até 11 dígitos). Se nula, é gerada.
      */
-    public function emitirLote(array $notas): string
+    public function emitirLote(array $notas, ?string $identificacaoRemessa = null): string
     {
-        $builder = new ArquivoRemessaBuilder($this->inscricaoMunicipal);
+        $builder = $this->novoBuilder($identificacaoRemessa);
         foreach ($notas as $nota) {
             $builder->addNota($nota);
         }
-        
+
         $arquivoConteudo = $builder->build();
-        
+
         return $this->client->enviarLote($arquivoConteudo);
+    }
+
+    /**
+     * Reenvia um RPS para correção de informação após rejeite pelo ADN (situação 'R').
+     */
+    public function reenviarNota(NotaFiscal $nota): string
+    {
+        return $this->reenviarLote([$nota]);
+    }
+
+    /**
+     * Reenvia um lote de RPS rejeitados pelo ADN (situação 'R').
+     *
+     * @param NotaFiscal[] $notas
+     */
+    public function reenviarLote(array $notas, ?string $identificacaoRemessa = null): string
+    {
+        $builder = $this->novoBuilder($identificacaoRemessa);
+        foreach ($notas as $nota) {
+            $builder->addReenvio($nota);
+        }
+
+        return $this->client->enviarLote($builder->build());
+    }
+
+    private function novoBuilder(?string $identificacaoRemessa): ArquivoRemessaBuilder
+    {
+        $builder = new ArquivoRemessaBuilder($this->inscricaoMunicipal);
+        if ($identificacaoRemessa !== null) {
+            $builder->setIdentificacaoRemessa($identificacaoRemessa);
+        }
+
+        return $builder;
     }
 
     /**
      * Gera e envia um lote para cancelamento de uma NF-e.
      *
      * @param array $nfeParaCancelar Dados da NF-e a ser cancelada ['numero', 'serie', 'dataEmissao']
-     * @param array $motivo Dados do motivo ['codigo', 'descricao']
+     * @param array $motivo Dados do motivo ['codigo', 'descricao', 'justificativa' (só no motivo 03)]
      * @param NotaFiscal $notaOriginal Objeto com os dados originais da nota a ser cancelada.
      * @return string Protocolo de envio do lote.
      */
@@ -59,6 +98,7 @@ class BarueriNfeClient
             'nfeSerie' => $nfeParaCancelar['serie'] ?? null,
             'nfeData' => $nfeParaCancelar['dataEmissao'],
             'descricao' => $motivo['descricao'],
+            'justificativa' => $motivo['justificativa'] ?? null,
         ];
 
         // Adiciona a operação de cancelamento ao builder
@@ -99,6 +139,7 @@ class BarueriNfeClient
                 'nfeSerie'     => $nfeParaCancelar['serie'] ?? null,
                 'nfeData'      => $nfeParaCancelar['dataEmissao'],
                 'descricao'    => $motivo['descricao'],
+                'justificativa' => $motivo['justificativa'] ?? null,
             ]);
         }
 
@@ -125,6 +166,35 @@ class BarueriNfeClient
     }
 
     /**
+     * Consulta a conversão de um lote em NF-e. Quando o arquivo termina com erros, baixa o
+     * arquivo de crítica (.ERR) e devolve cada código já traduzido pela relação de erros V5.6,
+     * com a linha, o registro e o RPS em que apareceu.
+     *
+     * Enquanto o lote estiver aguardando ou em processamento ($resultado->emProcessamento()),
+     * consulte novamente mais tarde. No sucesso, $resultado->arquivoRetorno traz o arquivo de
+     * NF-e geradas.
+     *
+     * @param string $protocolo O protocolo retornado no envio do lote.
+     */
+    public function consultarConversao(string $protocolo): ResultadoConversao
+    {
+        $status = StatusLote::fromResposta($this->client->consultarStatusLote($protocolo));
+        $resultado = new ResultadoConversao($status);
+
+        if ($status->nomeArquivoRetorno === null || $status->emProcessamento()) {
+            return $resultado;
+        }
+
+        $resultado->arquivoRetorno = $this->client->baixarArquivoRetorno($status->nomeArquivoRetorno);
+
+        if ($status->comErros()) {
+            $resultado->erros = (new LeitorArquivoErro())->ler($resultado->arquivoRetorno);
+        }
+
+        return $resultado;
+    }
+
+    /**
      *
      * Baixa o arquivo de retorno de um lote processado.
      * Este método atua como uma fachada para o método correspondente na ClientInterface.
@@ -141,4 +211,4 @@ class BarueriNfeClient
     {
         return $this->client->listarArquivos($data, $status);
     }
-}
+}
